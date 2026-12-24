@@ -1,106 +1,89 @@
-from __future__ import annotations
+"""Respostas HTTP locais com JPEG sintético."""
 
 from io import BytesIO
+from unittest.mock import MagicMock, Mock
 
+import pytest
 import requests
 from PIL import Image
 
-import geostationary
+from geostationary_wallpaper import noaa
+from geostationary_wallpaper.domain import Blocked, InvalidImage, Retry
 
 
-class FakeResponse:
-    def __init__(self, status_code=200, payload=b""):
-        self.status_code = status_code
-        self.payload = payload
-        self.closed = False
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        self.closed = True
-
-    def raise_for_status(self):
-        if self.status_code >= 400 and self.status_code != 404:
-            raise requests.HTTPError(f"HTTP {self.status_code}")
-
-    def iter_content(self, chunk_size):
-        yield self.payload
+def picture(fmt="JPEG", size=(64, 64)):
+    buf = BytesIO()
+    Image.new("RGB", size, "blue").save(buf, fmt)
+    return buf.getvalue()
 
 
-def jpeg_bytes():
-    buffer = BytesIO()
-    Image.new("RGB", (2, 2), "blue").save(buffer, format="JPEG")
-    return buffer.getvalue()
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(noaa, "SIZE", (64, 64))
+    session = MagicMock()
+    reply = MagicMock(status_code=200, headers={})
+    session.get.return_value.__enter__.return_value = reply
+    return noaa.NOAA(session, Mock()), reply
 
 
-def test_fdownload_baixa_e_valida_jpeg(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    response = FakeResponse(payload=jpeg_bytes())
-    monkeypatch.setattr(geostationary.requests, "get", lambda *a, **k: response)
-    assert geostationary.fdownload(
-        "imagem.jpg", "https://example.test/imagem.jpg", False
-    )
-    assert (tmp_path / "imagem.jpg").is_file()
-    assert not (tmp_path / "imagem.jpg.part").exists()
-    assert response.closed
+stamp = "20263581230"
 
 
-def test_fdownload_nao_faz_http_quando_existe_true(monkeypatch):
-    def unexpected(*args, **kwargs):
-        raise AssertionError("A chamada HTTP não era esperada")
-
-    monkeypatch.setattr(geostationary.requests, "get", unexpected)
-    assert geostationary.fdownload(
-        "imagem.jpg", "https://example.test/imagem.jpg", True
-    )
-
-
-def test_fdownload_trata_http_404(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        geostationary.requests, "get",
-        lambda *a, **k: FakeResponse(status_code=404),
-    )
-    assert not geostationary.fdownload(
-        "imagem.jpg", "https://example.test/imagem.jpg", False
-    )
-    assert not (tmp_path / "imagem.jpg").exists()
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504, 408])
+def test_retry(status, client):
+    source, reply = client
+    reply.status_code = status
+    reply.headers["Retry-After"] = "45"
+    with pytest.raises(Retry) as error:
+        source.fetch(stamp)
+    assert error.value.after == 45
 
 
-def test_fdownload_trata_erro_http(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        geostationary.requests, "get",
-        lambda *a, **k: FakeResponse(status_code=500),
-    )
-    assert not geostationary.fdownload(
-        "imagem.jpg", "https://example.test/imagem.jpg", False
-    )
-    assert not (tmp_path / "imagem.jpg.part").exists()
+@pytest.mark.parametrize("status", [304, 403, 401, 302, 206])
+def test_blocked(client, status):
+    source, reply = client
+    reply.status_code = status
+    with pytest.raises(Blocked):
+        source.fetch(stamp)
 
 
-def test_fdownload_rejeita_conteudo_que_nao_e_imagem(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        geostationary.requests, "get",
-        lambda *a, **k: FakeResponse(payload=b"nao e uma imagem"),
-    )
-    assert not geostationary.fdownload(
-        "imagem.jpg", "https://example.test/imagem.jpg", False
-    )
-    assert not (tmp_path / "imagem.jpg").exists()
-    assert not (tmp_path / "imagem.jpg.part").exists()
+def test_404(client):
+    source, reply = client
+    reply.status_code = 404
+    assert source.fetch(stamp) is None
+    reply.iter_content.assert_not_called()
 
 
-def test_fdownload_trata_timeout(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_timeout(client):
+    source, reply = client
+    reply.iter_content.side_effect = requests.Timeout()
+    with pytest.raises(Retry):
+        source.fetch(stamp)
 
-    def fail(*args, **kwargs):
-        raise requests.Timeout("tempo esgotado")
 
-    monkeypatch.setattr(geostationary.requests, "get", fail)
-    assert not geostationary.fdownload(
-        "imagem.jpg", "https://example.test/imagem.jpg", False
-    )
-    assert not (tmp_path / "imagem.jpg.part").exists()
+@pytest.mark.parametrize(
+    "data", [b"", b"HTML", picture("PNG"), picture(size=(4, 4)), picture()[:-20]]
+)
+def test_bad_image(client, data):
+    with pytest.raises(InvalidImage):
+        noaa.validate(data)
+
+
+def test_stream(client, tmp_path, monkeypatch):
+    source, reply = client
+    data = picture()
+    reply.iter_content.return_value = [data[:30], b"", data[30:]]
+    monkeypatch.setattr(noaa, "LIMIT", len(data))
+    assert source.fetch(stamp) == data
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(noaa, "LIMIT", len(data) - 1)
+    with pytest.raises(InvalidImage):
+        source.fetch(stamp)
+
+
+def test_declared_length(client):
+    source, reply = client
+    reply.headers["Content-Length"] = str(noaa.LIMIT + 1)
+    with pytest.raises(InvalidImage):
+        source.fetch(stamp)
+    reply.iter_content.assert_not_called()

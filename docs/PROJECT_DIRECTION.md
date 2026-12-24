@@ -1,200 +1,23 @@
-# geostationaryWallpaper
-## Direcionamento do projeto e roadmap técnico
+# Direção do projeto • Ciclo 1
 
-**Documento:** PROJECT_DIRECTION.md  
-**Projeto:** geostationaryWallpaper  
-**Revisão:** 0.1  
-**Data:** 24/12/2026  
-**Status:** Em desenvolvimento
+Revisão de 24/12/2026. Base local chore/baseline-hardening em 0aba3c0. A versão 0.1.0.dev0 identifica o pacote em desenvolvimento.
 
----
+## Contratos e escolhas
 
-## 1. Visão do projeto
+O lançador cria a aplicação no pacote src/geostationary_wallpaper. domain define os contratos Source, Storage e Desktop e os modelos Record e State. application coordena a atualização. noaa, storage e windows implementam as interfaces. scheduler usa tempo monotônico. cli configura as dependências e terminal apresenta os eventos. A TUI usa uma thread de trabalho e uma thread de interação. A CLI linear compartilha o mesmo núcleo.
 
-O geostationaryWallpaper é uma aplicação para Microsoft Windows destinada a obter periodicamente imagens meteorológicas Full Disk dos satélites geoestacionários GOES, disponibilizadas pela NOAA, e utilizá-las como papel de parede do sistema operacional.
+O produto fixo é GOES-19 ABI Full Disk GeoColor JPEG de 5424 × 5424. A referência UTC é truncada para dez minutos. São consultados até 19 horários em três horas, sempre acima do último horário observado. O primeiro candidato válido encerra a procura. Um 404 ou JPEG inválido permite recuar. Um erro transitório interrompe a busca. O nome do arquivo informa o horário nominal do produto, não a hora de publicação.
 
-O projeto evolui de um script de automação para uma aplicação Windows mais robusta, com gerenciamento próprio do ciclo de atualização, seleção temporal de imagens, armazenamento temporário, tratamento de falhas e integração com APIs nativas do Windows.
+O download usa blocos de 64 KiB, limite de 100 MiB para o conteúdo recebido, timeouts de conexão e leitura de 10 e 60 segundos e controle de 180 segundos entre verificações durante a transferência. A decodificação integral usa memória adicional. O hash SHA-256 identifica bytes idênticos. Uma duplicata com arquivo ativo íntegro avança apenas o horário observado.
 
-O objetivo é manter o papel de parede atualizado automaticamente, utilizando sempre a imagem válida mais recente disponível, sem substituir uma imagem mais nova por outra mais antiga.
+A política de repetição usa 10, 20, 40, 80, 160 e 300 segundos, com acréscimo aleatório de até 10% limitado a 300 s. Retry-After pode prolongar a espera. HTTP 408, 429, erros 5xx, falhas de transporte e de E/S acionam repetição. HTTP inesperado, inclusive 304 sem requisição condicional, aguarda o próximo ciclo normal. Ao ultrapassar o período, o programa espera outro intervalo completo.
 
-## 2. Princípios de desenvolvimento
+## Consistência
 
-### 2.1. Integração nativa com Windows
+A ordem é validar em memória, publicar JPEG temporário, registrar intenção em JSON, aplicar via SystemParametersInfoW, confirmar o estado e limpar. O retorno da API indica aceitação pelo Windows. Não há inspeção visual automática. Uma falha de gravação após a chamada deixa a intenção disponível para recuperação. O processo consulta o caminho atual ao retomar e pode repetir a aplicação quando não consegue confirmar o resultado anterior. Uma pendência íntegra tem prioridade por até três horas. Se expirar ou perder o JPEG, conserva-se o limite de tempo e busca-se uma imagem posterior.
 
-Priorizar APIs nativas do Microsoft Windows para funcionalidades relacionadas ao sistema operacional.
+Só JPEGs mais antigos com nome gerenciado e prefixo de hash correspondente são elegíveis para limpeza. Falhas e interrupções podem deixar resíduos. O bloqueio exclusivo protege as instâncias desta versão. O arquivo de bloqueio pode permanecer no disco. Estado ilegível suspende a atualização para impedir regressão. Faça uma cópia do JSON antes de qualquer reparo. Se ambos os registros forem perdidos, o aplicativo não conhece o último horário aplicado.
 
-Não introduzir softwares externos de terceiros para executar funções que possam ser implementadas diretamente pelo projeto.
+## Continuidade
 
-### 2.2. Simplicidade operacional
-
-Manter a aplicação leve, executável em segundo plano pelo próprio processo Python e sem exigir infraestrutura adicional.
-
-### 2.3. Preservação do wallpaper
-
-Uma falha de rede, download, validação ou aplicação não deve eliminar nem substituir o wallpaper atualmente funcional.
-
-### 2.4. Seleção temporal
-
-Selecionar a imagem válida mais recente disponibilizada pela NOAA.
-
-Nunca substituir uma imagem aplicada por outra de timestamp anterior.
-
-### 2.5. Armazenamento
-
-Manter o conteúdo baixado e validado em memória RAM durante o processamento.
-
-Utilizar armazenamento temporário somente quando necessário à integração com o Windows.
-
-Não manter histórico permanente de imagens baixadas.
-
-### 2.6. Tolerância a falhas
-
-Implementar novas tentativas automáticas diante de falhas transitórias, utilizando backoff progressivo e limitado.
-
-### 2.7. Evolução incremental
-
-Cada funcionalidade deve ser implementada e testada independentemente, preservando o comportamento já validado.
-
----
-
-## 3. Arquitetura operacional
-
-O ciclo principal deverá seguir esta sequência:
-
-1. Consultar o estado da última imagem aplicada.
-2. Gerar candidatos temporais em ordem decrescente.
-3. Consultar a disponibilidade dos arquivos na NOAA.
-4. Baixar o candidato mais recente disponível.
-5. Validar formato, dimensões e integridade.
-6. Manter o conteúdo em memória RAM.
-7. Materializar um arquivo temporário quando necessário.
-8. Aplicar o wallpaper utilizando a API nativa do Windows.
-9. Registrar o estado da aplicação.
-10. Remover arquivos temporários obsoletos com segurança.
-11. Aguardar o próximo ciclo.
-
-## 4. Decisões arquiteturais estabelecidas
-
-| Aspecto | Decisão |
-|---|---|
-| Plataforma | Microsoft Windows |
-| Interface atual | TUI / terminal |
-| GUI | Não implementar nesta fase |
-| System Tray | Não implementar nesta fase |
-| Integração Windows | APIs nativas |
-| Seleção de imagem | Newest |
-| Armazenamento | RAM durante processamento + arquivo temporário necessário |
-| Histórico permanente | Não manter |
-| Tratamento de falhas | Retry com backoff |
-| Atualização | Intervalo configurável |
-| Agendamento | Relógio monotônico |
-| Dependências | Manter apenas as necessárias |
-
-Não utilizar aplicativos externos para gerenciamento de wallpapers ou monitores.
-
-## 5. Roadmap de funcionalidades
-
-### Fase 1 — Robustez operacional
-
-- [ ] Recuperar compatibilidade com as funções públicas anteriores.
-- [ ] Corrigir as regressões identificadas pelos testes.
-- [ ] Consolidar download e validação em memória.
-- [ ] Garantir seleção da imagem mais recente.
-- [ ] Implementar retry consistente.
-- [ ] Garantir preservação do wallpaper anterior.
-- [ ] Consolidar gerenciamento dos arquivos temporários.
-- [ ] Validar execução contínua.
-
-### Fase 2 — Gerenciamento do Windows
-
-- [ ] Melhorar integração com o Windows.
-- [ ] Avaliar inicialização automática com o Windows.
-- [ ] Avaliar gerenciamento do processo e encerramento controlado.
-- [ ] Melhorar diagnóstico de erros do sistema operacional.
-- [ ] Avaliar configuração de wallpaper por monitor utilizando recursos nativos do Windows, sem softwares externos.
-
-### Fase 3 — Configuração e controle
-
-- [ ] Centralizar parâmetros operacionais.
-- [ ] Permitir configuração do intervalo de atualização.
-- [ ] Permitir configuração dos parâmetros de consulta NOAA.
-- [ ] Melhorar mensagens e indicadores da TUI.
-- [ ] Disponibilizar informações sobre a última atualização.
-- [ ] Disponibilizar informações sobre tentativas e falhas.
-
-### Fase 4 — Evolução da interface
-
-A interface será aprimorada somente depois de estabilizadas as funcionalidades operacionais.
-
-A direção inicial será manter uma TUI mais informativa, com apresentação de estado, histórico operacional limitado e indicadores de atualização.
-
-GUI e System Tray permanecem fora do escopo desta fase.
-
-## 6. Qualidade e testes
-
-O projeto deverá manter testes automatizados com pytest.
-
-Os testes devem contemplar:
-
-- Funções temporais.
-- Nomenclatura dos arquivos.
-- Comunicação HTTP.
-- Download e validação.
-- Gerenciamento do sistema de arquivos.
-- Seleção da imagem.
-- Aplicação do wallpaper.
-- Tratamento de falhas.
-- Ciclo principal.
-- Compatibilidade com Windows.
-
-Critérios de qualidade:
-
-- Nenhuma regressão funcional conhecida.
-- Testes automatizados aprovados.
-- Ruff check aprovado.
-- Ruff format check aprovado.
-- Verificação de sintaxe e importação.
-- Testes específicos das funcionalidades Windows.
-
-## 7. Estado atual do desenvolvimento
-
-Em 24/12/2026:
-
-- Projeto em desenvolvimento na branch `chore/baseline-hardening`.
-- Python 3.14.10 no ambiente de desenvolvimento.
-- Pytest configurado.
-- Ruff instalado.
-- Suíte inicial de 37 testes.
-- Implementação de download e validação em memória introduzida.
-- Integração com `SystemParametersInfoW` implementada.
-- Persistência de estado operacional em JSON implementada.
-- Arquivos temporários utilizados para compatibilidade com a API de wallpaper do Windows.
-
-Última execução registrada:
-
-- 27 testes aprovados.
-- 10 testes reprovados.
-- Regressões de compatibilidade identificadas.
-- Ruff check com duas ocorrências.
-- Formatação pendente em seis arquivos.
-
-**Atenção:** o estado registrado acima representa uma implementação em desenvolvimento, não uma versão considerada estável.
-
-## 8. Próximo marco
-
-O próximo marco é a consolidação da implementação atual.
-
-Critérios de conclusão:
-
-1. Recuperar a compatibilidade com as interfaces anteriores.
-2. Aprovar os 37 testes existentes.
-3. Corrigir as ocorrências do Ruff.
-4. Validar a nova arquitetura operacional.
-5. Executar um ciclo real de atualização no Windows.
-6. Registrar os resultados e atualizar a documentação.
-
-Somente depois desse marco deverão ser iniciadas as funcionalidades da próxima fase.
-
----
-
-**Princípio orientador:** evoluir o geostationaryWallpaper como uma aplicação Windows robusta, leve e autônoma, privilegiando funcionalidades nativas, previsibilidade operacional e preservação do comportamento já validado.
+A referência histórica está em archive/legacy. As interfaces de download em lote e listagem da pasta foram retiradas. O objetivo de teste é validar os novos contratos. O próximo passo é verificar, com consentimento do usuário, uma consulta real e a persistência do wallpaper no Windows após reinício. O suporte a outros sistemas, múltiplos monitores e inicialização automática permanece fora deste ciclo.

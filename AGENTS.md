@@ -45,12 +45,12 @@ Responsabilidades:
 
 ## 4. Arquitetura e decisões propostas
 
-A base atual está em `geostationary.py`; `geostationary_old.py` é legado. Preserve a execução existente durante a migração. Extraia responsabilidades conforme necessário, sem criar módulos vazios.
+A implementação está em `src/geostationary_wallpaper`. O lançador `geostationary.py` mantém a execução direta. Nunca importe os scripts em `archive/legacy`.
 
 - Núcleo independente da TUI: aquisição, validação, cache, estado, agendamento e backends de wallpaper.
-- Textual como candidato principal para TUI híbrida (dashboard e instrumentação); CLI e modo headless devem compartilhar o núcleo.
+- TUI nativa do console Windows e CLI compartilham o núcleo. Não introduzir dependências de interface.
 - TOML para configuração persistente; avaliar biblioteca de escrita quando necessária.
-- Python 3.12 como mínimo proposto, sujeito à validação; o código atual declara Python >= 3.11. Não elevar o requisito silenciosamente.
+- Python >= 3.12. Verifique as versões testadas no README.
 - Manter inicialmente GOES19/ABI/FD/GEOCOLOR, 5424x5424 e intervalo de 600 s; permitir configuração posteriormente.
 - Preservar `requests` e Pillow; avaliar pytest, Ruff e platformdirs. Declarar dependências e versões compatíveis antes de introduzi-las.
 - Validar suporte real a cada plataforma; testes com mocks não comprovam integração gráfica.
@@ -62,7 +62,7 @@ A base atual está em `geostationary.py`; `geostationary_old.py` é legado. Pres
 - Validar formato, dimensões e decodificação completa; `Image.verify()` isoladamente não garante que um JPEG possa ser decodificado.
 - Distinguir imagem adquirida, validada e aplicada. Não reaplicar conteúdo idêntico sem solicitação explícita nem regredir para imagem mais antiga por falha do backend.
 - Preservar wallpaper anterior em falhas; limpar cache somente após confirmação de aplicação e somente arquivos comprovadamente gerenciados pelo programa. Não excluir imagens de terceiros.
-- Retenção proposta: imagem aplicada e anterior, além de temporários durante aquisição. Separar cache, configuração, estado e logs do diretório de trabalho.
+- Retenção de uma imagem ativa após sucesso, preservando a anterior durante a transição. Separar cache, configuração, estado e logs do diretório de trabalho.
 - Usar UTC consciente de fuso para observações e relógio monotônico para intervalos. Não confundir horário HTTP com aquisição científica. Evitar ciclos sobrepostos e rajadas após suspensão.
 - TUI responsiva durante operações de rede e disco. Não habilitar inicialização automática sem autorização.
 

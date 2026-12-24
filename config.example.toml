@@ -1,0 +1,4 @@
+# Intervalo nominal entre inícios de ciclos, em segundos (60 a 86400).
+interval_seconds = 600
+# Use true para registros lineares no console.
+plain = false

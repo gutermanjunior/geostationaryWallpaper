@@ -1,24 +1,10 @@
-# Testes automatizados — geostationaryWallpaper
+# Validação no Windows
 
-Copie esta pasta `tests/` para a raiz do repositório.
+Na raiz, execute `python -m pytest --cov --cov-report=term-missing`.
+Os testes usam JPEGs sintéticos, armazenamento isolado e substitutos para rede e desktop.
+O teste de bloqueio utiliza a primitiva nativa do Windows. A integração offline atravessa
+a CLI até a escrita do estado. Os testes anteriores da API removida estão no Git em 0aba3c0.
 
-Na raiz do projeto, com o ambiente virtual ativado:
-
-```powershell
-python -m pip install -r requirements-dev.txt
-python -m pytest
-```
-
-Para relatório de cobertura:
-
-```powershell
-python -m pytest --cov=geostationary --cov-report=term-missing
-```
-
-Os testes simulam chamadas HTTP e a API Win32: não fazem downloads reais
-nem alteram o papel de parede do Windows. Execute os comandos na raiz
-do repositório.
-
-A suíte caracteriza a implementação de `geostationary.py` fornecida
-na conversa. Testes aprovados não substituem validação operacional
-com a NOAA e no Windows real.
+Para uma inspeção interativa sem rede, execute `python geostationary.py --demo`.
+Verifique pausa, atualização após retomada, detalhes e saída. O teste de rede é manual
+com `--dry-run --once`. Reserve a execução real para quando desejar trocar o wallpaper.

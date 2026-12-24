@@ -1,3 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geostationary-wallpaper"
+version = "0.1.0.dev0"
+requires-python = ">=3.12"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project.scripts]
+goes-wallpaper = "geostationary_wallpaper.cli:main"
 
 # =============================================================================
 # GEOSTATIONARY WALLPAPER
@@ -22,7 +40,7 @@ line-length = 88
 indent-width = 4
 
 extend-exclude = [
-    "geostationary_old.py",
+    "archive",
 ]
 
 
@@ -66,7 +84,7 @@ skip-magic-trailing-comma = false
 
 minversion = "8.0"
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = ["src"]
 
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
@@ -93,7 +111,7 @@ markers = [
 [tool.coverage.run]
 
 branch = true
-source = ["geostationary"]
+source = ["geostationary_wallpaper"]
 
 
 [tool.coverage.report]

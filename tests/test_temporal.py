@@ -1,50 +1,63 @@
-from __future__ import annotations
+"""Grade UTC, limites e identificação do produto."""
 
-import datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-import geostationary
+from geostationary_wallpaper.domain import candidates, parse
+from geostationary_wallpaper.noaa import url
 
 
 @pytest.mark.parametrize(
-    ("instant", "delay", "expected"),
+    "bad",
     [
-        (datetime.datetime(2026, 12, 24, 12, 37, 45, tzinfo=datetime.UTC), 0, "20263581230"),
-        (datetime.datetime(2026, 12, 24, 12, 37, 45, tzinfo=datetime.UTC), 10, "20263581220"),
-        (datetime.datetime(2026, 12, 24, 12, 37, 45, tzinfo=datetime.UTC), 20, "20263581210"),
-        (datetime.datetime(2026, 12, 24, 12, 9, 59, tzinfo=datetime.UTC), 0, "20263581200"),
-        (datetime.datetime(2026, 1, 1, 0, 4, 59, tzinfo=datetime.UTC), 0, "20260010000"),
-        (datetime.datetime(2024, 3, 1, 0, 4, 59, tzinfo=datetime.UTC), 0, "20240610000"),
-        (datetime.datetime(2024, 3, 1, 0, 4, 59, tzinfo=datetime.UTC), 10, "20240602350"),
+        "20263660000",
+        "20260000000",
+        "20263672410",
+        "20260012061",
+        "20260011201",
+        "2026001000",
+        "202600100000",
+        "abcdefghijk",
+        None,
+        "２０２６００１００００",
     ],
 )
-def test_fdatahora_trunca_para_dez_minutos(
-    frozen_datetime, instant, delay, expected
-):
-    frozen_datetime.current = instant
-    assert geostationary.fdatahora(delay) == expected
+def test_invalid(bad):
+    with pytest.raises(ValueError):
+        parse(bad)
 
 
-def test_fdatahora_usa_atraso_padrao(frozen_datetime):
-    frozen_datetime.current = datetime.datetime(
-        2026, 12, 24, 12, 37, 45, tzinfo=datetime.UTC
+@pytest.mark.parametrize(
+    ("when", "expected"),
+    [
+        ("2024-03-01T00:04:59+00:00", "20240602350"),
+        ("2025-01-01T00:00:00+00:00", "20243662350"),
+        ("2026-01-01T00:00:00+00:00", "20253652350"),
+    ],
+)
+def test_boundaries(when, expected):
+    assert list(candidates(datetime.fromisoformat(when)))[1] == expected
+
+
+def test_grid(now):
+    stamps = list(candidates(now))
+    assert len(stamps) == 18
+    assert stamps[0] == "20263581230"
+    assert stamps[-1] == "20263580940"
+    assert stamps == list(candidates(now.astimezone(timezone(timedelta(hours=-3)))))
+    assert len(list(candidates(now.replace(minute=30)))) == 19
+    assert list(candidates(now, stamps[1])) == stamps[:1]
+    assert parse(stamps[0]).tzinfo == UTC
+
+
+def test_naive(now):
+    with pytest.raises(ValueError):
+        list(candidates(now.replace(tzinfo=None)))
+
+
+def test_product():
+    assert url("20263581230") == (
+        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/"
+        "20263581230_GOES19-ABI-FD-GEOCOLOR-5424x5424.jpg"
     )
-    assert geostationary.fdatahora() == "20263581210"
-
-
-@pytest.mark.parametrize(
-    ("horas", "expected"),
-    [
-        (2, list(range(140, 10, -10))),
-        (1, list(range(80, 10, -10))),
-        (1 / 3, [40, 30, 20]),
-        (0, []),
-    ],
-)
-def test_fdeltas_gera_intervalos(horas, expected):
-    assert geostationary.fdeltas(horas) == expected
-
-
-def test_entrada_horas_retorna_uma_hora():
-    assert geostationary.entrada_horas() == 1
