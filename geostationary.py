@@ -1,372 +1,367 @@
-
-# ===========================================================================
-# geostationary.py
+# =============================================================================
+# GEOSTATIONARY WALLPAPER
 #
+# Arquivo: geostationary.py
 # Projeto: geostationaryWallpaper
-# Última revisão: 2026-12-23
+# Revisão: 2026-12-24
 #
 # Objetivo:
-#   Realizar o download periódico de imagens meteorológicas Full Disk
-#   dos satélites geoestacionários GOES, disponibilizadas pela NOAA,
-#   e utilizá-las como papel de parede do Windows.
+#   Obter periodicamente a imagem Full Disk mais recente do satélite
+#   GOES-19, disponibilizada pela NOAA, e utilizá-la como papel de
+#   parede do Microsoft Windows.
 #
 # Compatibilidade:
-#   Python >= 3.11
+#   Python >= 3.12
 #   Microsoft Windows
 #
 # Dependências externas:
 #   requests
 #   Pillow
 #
-# Política de preservação do código legado:
-#   As implementações anteriores são mantidas como comentários para
-#   documentação histórica, comparação técnica e rastreabilidade
-#   das modificações realizadas durante a evolução do projeto.
-# ===========================================================================
-
-
-# Imports legados
-# import os
-# import datetime
-# import time
-# import requests
-# import struct
-# import ctypes
-# from PIL import Image
-
-
-# ---------------------------------------------------------------------------
-# Dependências do projeto
-# Revisão: 2026-12-23
+# Arquitetura operacional:
+#   1. Gerar candidatos temporais em UTC, na resolução de 10 minutos.
+#   2. Consultar os candidatos em ordem cronológica decrescente.
+#   3. Baixar o conteúdo da imagem para a memória RAM.
+#   4. Validar formato, dimensões e integridade da imagem.
+#   5. Criar um arquivo temporário, necessário à API nativa do Windows.
+#   6. Aplicar o wallpaper por meio de SystemParametersInfoW.
+#   7. Registrar o estado e remover temporários obsoletos.
 #
-# Organização dos imports conforme PEP 8:
-#   1. Módulos da biblioteca padrão do Python.
-#   2. Pacotes externos instalados via pip.
+# Política de armazenamento:
+#   O conteúdo é recebido e validado em memória. A API Win32 utilizada
+#   para definir o wallpaper recebe um caminho de arquivo, não um buffer
+#   de memória. Portanto, a imagem aplicada precisa ser materializada
+#   temporariamente no sistema de arquivos.
 #
-# Remoção do módulo struct, anteriormente utilizado para determinar
-# a arquitetura do processo, informação que não é necessária para
-# a seleção da variante Unicode da API Win32.
-# ---------------------------------------------------------------------------
+#   O arquivo temporário ativo é preservado enquanto for necessário ao
+#   wallpaper. Não há armazenamento permanente de histórico de imagens.
+#
+# Política de seleção:
+#   Selecionar a imagem válida mais recente encontrada na NOAA.
+#   Nunca substituir uma imagem aplicada por outra de timestamp anterior.
+#
+# Política de falhas:
+#   Preservar o wallpaper atual diante de falhas de rede, download,
+#   validação ou aplicação. Repetir falhas transitórias com backoff
+#   exponencial limitado.
+#
+# Observação:
+#   A resolução temporal nominal do produto é de 10 minutos. O atraso
+#   de publicação da NOAA é variável; PUBLICATION_DELAY_MINUTES é uma
+#   estimativa operacional, não uma garantia de disponibilidade.
+# =============================================================================
+
+
+# =============================================================================
+# IMPORTS
+# =============================================================================
 
 import ctypes
 import datetime
+import hashlib
+import json
 import os
+import tempfile
 import time
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
 
 import requests
 from PIL import Image
 
 
-# Listar Array
-def imprimir(array):
-    for iten in array: print(iten)
+# =============================================================================
+# CONFIGURAÇÃO DO PRODUTO GOES / NOAA
+# =============================================================================
+
+GOES_SATELLITE = "GOES19"
+GOES_INSTRUMENT = "ABI"
+GOES_SECTOR = "FD"
+GOES_PRODUCT = "GEOCOLOR"
+GOES_RESOLUTION = "5424x5424"
+
+GOES_BASE_URL = "https://cdn.star.nesdis.noaa.gov"
+
+# Resolução temporal nominal do produto ABI Full Disk.
+GOES_INTERVAL_MINUTES = 10
+
+# Atraso estimado para evitar consultar exclusivamente imagens ainda
+# não publicadas. A disponibilidade efetiva depende da NOAA.
+PUBLICATION_DELAY_MINUTES = 20
+
+# Janela máxima de procura retrospectiva.
+# Com resolução de 10 minutos e janela de 180 minutos, são avaliados
+# no máximo 19 timestamps, incluindo os extremos.
+MAX_LOOKBACK_MINUTES = 180
+
+# Limites de comunicação e validação.
+HTTP_CONNECT_TIMEOUT_SECONDS = 10
+HTTP_READ_TIMEOUT_SECONDS = 60
+MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
+DOWNLOAD_CHUNK_SIZE = 64 * 1024
+
+# Intervalo nominal entre ciclos de atualização.
+INTERVALO_ATUALIZACAO = 10 * 60
+
+# Política de retry para falhas transitórias.
+RETRY_DELAYS_SECONDS = (10, 20, 40, 80, 160, 300)
+
+# Identificação da aplicação e dos arquivos temporários.
+APP_NAME = "geostationaryWallpaper"
+TEMP_DIRECTORY = Path(tempfile.gettempdir()) / APP_NAME
+STATE_FILENAME = "state.json"
+TEMP_IMAGE_PREFIX = "wallpaper_"
+
+# Identificação do wallpaper pela API Win32.
+SPI_SETDESKWALLPAPER = 0x0014
+SPI_GETDESKWALLPAPER = 0x0073
+
+SPIF_UPDATEINIFILE = 0x0001
+SPIF_SENDCHANGE = 0x0002
+
+# Identificador HTTP para facilitar diagnóstico no servidor.
+HTTP_USER_AGENT = "geostationaryWallpaper/2.0"
 
 
-# Data agora
-# def fdatahora(delay = 20): # Retorna 'YYYYdddHHmm'
-    # agoraGOES = datetime.datetime.utcnow() - datetime.timedelta(minutes = delay)
-    # ano = agoraGOES.timetuple().tm_year
-    # diaAno = agoraGOES.timetuple().tm_yday
-    # if diaAno < 10:
-        # diaAno = '00' + str(diaAno)
-    # elif diaAno < 100:
-        # diaAno = '0' + str(diaAno)
-    # hora = agoraGOES.timetuple().tm_hour
-    # if hora == 0:
-        # hora = '00'
-    # elif hora > 0 and hora < 10:
-        # hora = '0' + str(hora)
-    # minuto = agoraGOES.timetuple().tm_min
-    # minutoGOES = minuto - (minuto%10)
-    # if minutoGOES == 0:
-        # minutoGOES = '00'
-    # elif minutoGOES > 0 and minutoGOES < 10:
-        # minutoGOES = '0' + str(minutoGOES)
-    # datahora = str(ano) + str(diaAno) + str(hora) + str(minutoGOES)
+# =============================================================================
+# ESTRUTURAS DE DADOS E EXCEÇÕES
+# =============================================================================
 
-    # return datahora
+@dataclass(frozen=True)
+class ImageCandidate:
+    """Representa um candidato temporal de imagem GOES."""
+
+    timestamp: datetime.datetime
+    filename: str
+    url: str
 
 
-# ---------------------------------------------------------------------------
-# Função: fdatahora
-# Revisão: 2026-12-23
-#
-# Objetivo:
-#   Gerar o identificador temporal utilizado na nomenclatura dos arquivos
-#   de imagens dos satélites GOES disponibilizados pela NOAA.
-#
-# Formato de saída:
-#   YYYYDDDHHmm
-#   YYYY : ano com quatro dígitos;
-#   DDD  : dia ordinal do ano (001–365 ou 001–366 em anos bissextos);
-#   HH   : hora em UTC (00–23);
-#   mm   : minuto truncado para o múltiplo de 10 imediatamente inferior.
-#
-# Motivos técnicos da revisão:
-#   1. Substituição de datetime.datetime.utcnow(), depreciado desde o
-#      Python 3.12, por datetime.datetime.now(datetime.UTC).
-#
-#   2. Utilização de objetos datetime conscientes do fuso horário
-#      (timezone-aware), garantindo a representação explícita em UTC
-#      e evitando ambiguidades relacionadas ao horário local.
-#
-#   3. Substituição da formatação manual dos componentes temporais pelo
-#      método strftime('%Y%j%H%M'), que realiza automaticamente o
-#      preenchimento com zeros à esquerda.
-#
-#   4. Simplificação do truncamento dos minutos mediante divisão inteira,
-#      preservando a resolução temporal nominal de 10 minutos das
-#      imagens Full Disk do instrumento ABI.
-#
-#   5. Normalização explícita dos segundos e microssegundos para zero.
-#
-#   6. Preservação do tratamento automático de anos bissextos e das
-#      transições entre horas, dias, meses e anos.
-#
-#   7. Redução da complexidade ciclomática, eliminação de condicionais
-#      redundantes e melhoria da legibilidade e da manutenibilidade.
-#
-# Compatibilidade:
-#   Python >= 3.11, devido à utilização da constante datetime.UTC.
-#   Preserva a assinatura, o atraso padrão e o formato de retorno da
-#   implementação original, sem introduzir dependências externas.
-#
-# Observação:
-#   O parâmetro delay, expresso em minutos, representa um atraso
-#   estimado para compensar a aquisição, o processamento e a publicação
-#   das imagens pela NOAA. Esse atraso não garante que o arquivo
-#   correspondente já esteja disponível no servidor.
-# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class DownloadedImage:
+    """Representa uma imagem baixada e validada em memória."""
+
+    candidate: ImageCandidate
+    content: bytes
+    sha256: str
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
+class ApplicationState:
+    """Representa a última imagem aplicada com sucesso."""
+
+    timestamp: str
+    filename: str
+    sha256: str
+
+
+class RetryableDownloadError(Exception):
+    """Indica uma falha de comunicação que permite nova tentativa."""
+
+
+class InvalidImageError(Exception):
+    """Indica que o conteúdo recebido não constitui uma imagem válida."""
+
+
+# =============================================================================
+# FUNÇÕES TEMPORAIS
+# =============================================================================
+
 def fdatahora(delay=20):
-    agoraGOES = (
+    """
+    Retorna o identificador temporal GOES no formato YYYYDDDHHmm.
+
+    O instante é calculado em UTC e os minutos são truncados para o
+    múltiplo de 10 imediatamente inferior.
+
+    O parâmetro delay representa um atraso em minutos em relação
+    ao relógio UTC atual.
+    """
+
+    agora_goes = (
         datetime.datetime.now(datetime.UTC)
         - datetime.timedelta(minutes=delay)
     )
 
-    agoraGOES = agoraGOES.replace(
-        minute=(agoraGOES.minute // 10) * 10,
+    agora_goes = agora_goes.replace(
+        minute=(agora_goes.minute // GOES_INTERVAL_MINUTES)
+        * GOES_INTERVAL_MINUTES,
         second=0,
-        microsecond=0
+        microsecond=0,
     )
 
-    return agoraGOES.strftime('%Y%j%H%M')
+    return agora_goes.strftime("%Y%j%H%M")
 
 
-def entrada_horas():
-    entrada = 1 #input('Baixar arquivo de quantas horas atras? ')
-    if entrada == '':
-        horas = 1/3
-    else:
-        horas = int(entrada)
-    return horas
+def parse_timestamp(timestamp):
+    """Converte YYYYDDDHHmm em datetime consciente de UTC."""
+
+    instante = datetime.datetime.strptime(timestamp, "%Y%j%H%M")
+    return instante.replace(tzinfo=datetime.UTC)
 
 
-# Data Lista das ultimas H horas
-def fdeltas(horas = 2): # Retorna lista de deltas
-    deltas = []
-    for delta in range(int(horas*60+20), 10, -10):
-        deltas.append(delta)
-    #for delta in deltas:
-    #    print(fdatahora(delta))
-    return deltas
+def format_timestamp(instant):
+    """Converte datetime para YYYYDDDHHmm, normalizado em UTC."""
+
+    if instant.tzinfo is None:
+        raise ValueError("O datetime informado precisa possuir fuso horário.")
+
+    instant_utc = instant.astimezone(datetime.UTC)
+
+    instant_utc = instant_utc.replace(
+        minute=(instant_utc.minute // GOES_INTERVAL_MINUTES)
+        * GOES_INTERVAL_MINUTES,
+        second=0,
+        microsecond=0,
+    )
+
+    return instant_utc.strftime("%Y%j%H%M")
 
 
-# Arquivo GOES
-# def fdownload_file(delay = 20): # Retorna nome do arquivo
-    # return fdatahora(delay) + '_GOES19-ABI-FD-GEOCOLOR-5424x5424.jpg'
+def generate_candidates(
+    now=None,
+    publication_delay=PUBLICATION_DELAY_MINUTES,
+    lookback_minutes=MAX_LOOKBACK_MINUTES,
+):
+    """
+    Gera candidatos temporais em ordem decrescente.
 
-# def furl(nome_arquivo, delay = 20): # Retorna o URL do arquivo a ser baixado
-    # url_directory = 'https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/'
-    # return url_directory + nome_arquivo
+    O primeiro elemento corresponde ao timestamp mais recente que,
+    considerando o atraso de publicação configurado, pode estar
+    disponível na NOAA.
+    """
+
+    if now is None:
+        now = datetime.datetime.now(datetime.UTC)
+
+    if now.tzinfo is None:
+        raise ValueError("O instante de referência precisa possuir fuso horário.")
+
+    if publication_delay < 0:
+        raise ValueError("publication_delay não pode ser negativo.")
+
+    if lookback_minutes < 0:
+        raise ValueError("lookback_minutes não pode ser negativo.")
+
+    instante_limite = now.astimezone(datetime.UTC) - datetime.timedelta(
+        minutes=publication_delay
+    )
+
+    instante_limite = instante_limite.replace(
+        minute=(instante_limite.minute // GOES_INTERVAL_MINUTES)
+        * GOES_INTERVAL_MINUTES,
+        second=0,
+        microsecond=0,
+    )
+
+    quantidade_intervalos = lookback_minutes // GOES_INTERVAL_MINUTES
+
+    candidatos = []
+
+    for indice in range(quantidade_intervalos + 1):
+        instante = instante_limite - datetime.timedelta(
+            minutes=indice * GOES_INTERVAL_MINUTES
+        )
+
+        timestamp = instante.strftime("%Y%j%H%M")
+        filename = fdownload_file_from_timestamp(timestamp)
+
+        candidatos.append(
+            ImageCandidate(
+                timestamp=instante,
+                filename=filename,
+                url=furl(filename),
+            )
+        )
+
+    return candidatos
 
 
-# ---------------------------------------------------------------------------
-# Configuração histórica anterior à migração para o GOES-19:
-#
-# def fdownload_file(delay = 20):
-#     return fdatahora(delay) + '_GOES16-ABI-FD-GEOCOLOR-5424x5424.jpg'
-#
-# def furl(nome_arquivo, delay = 20):
-#     url_directory = 'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/GEOCOLOR/'
-#     return url_directory + nome_arquivo
-# ---------------------------------------------------------------------------
+# =============================================================================
+# NOMENCLATURA E ENDEREÇOS NOAA
+# =============================================================================
 
+def fdownload_file_from_timestamp(timestamp):
+    """Gera o nome do arquivo correspondente a um timestamp GOES."""
 
-# ---------------------------------------------------------------------------
-# Configuração da fonte de imagens GOES/NOAA
-# Revisão: 2026-12-23
-#
-# O GOES-19 substituiu operacionalmente o GOES-16 como GOES-East
-# em 2025-04-07.
-#
-# A centralização dos parâmetros do satélite, instrumento, cobertura,
-# produto e resolução evita inconsistências entre a nomenclatura dos
-# arquivos e o endereço utilizado para download.
-#
-# Uma futura substituição do satélite poderá ser realizada alterando
-# apenas a constante GOES_SATELLITE, desde que o novo satélite preserve
-# a mesma estrutura de diretórios e nomenclatura de produtos.
-# ---------------------------------------------------------------------------
+    # A validação também impede a montagem de nomes com timestamps
+    # incompatíveis com o formato temporal esperado.
+    parse_timestamp(timestamp)
 
-GOES_SATELLITE = 'GOES19'
-GOES_INSTRUMENT = 'ABI'
-GOES_SECTOR = 'FD'
-GOES_PRODUCT = 'GEOCOLOR'
-GOES_RESOLUTION = '5424x5424'
-GOES_BASE_URL = 'https://cdn.star.nesdis.noaa.gov'
+    return (
+        f"{timestamp}_"
+        f"{GOES_SATELLITE}-"
+        f"{GOES_INSTRUMENT}-"
+        f"{GOES_SECTOR}-"
+        f"{GOES_PRODUCT}-"
+        f"{GOES_RESOLUTION}.jpg"
+    )
 
 
 def fdownload_file(delay=20):
-    """Retorna o nome do arquivo GOES correspondente ao instante solicitado."""
-    return (
-        f'{fdatahora(delay)}_'
-        f'{GOES_SATELLITE}-'
-        f'{GOES_INSTRUMENT}-'
-        f'{GOES_SECTOR}-'
-        f'{GOES_PRODUCT}-'
-        f'{GOES_RESOLUTION}.jpg'
-    )
+    """Retorna o nome do arquivo GOES correspondente ao atraso informado."""
+
+    return fdownload_file_from_timestamp(fdatahora(delay))
 
 
 def furl(nome_arquivo, delay=20):
     """Retorna a URL completa do arquivo GOES."""
+
     return (
-        f'{GOES_BASE_URL}/'
-        f'{GOES_SATELLITE}/'
-        f'{GOES_INSTRUMENT}/'
-        f'{GOES_SECTOR}/'
-        f'{GOES_PRODUCT}/'
-        f'{nome_arquivo}'
+        f"{GOES_BASE_URL}/"
+        f"{GOES_SATELLITE}/"
+        f"{GOES_INSTRUMENT}/"
+        f"{GOES_SECTOR}/"
+        f"{GOES_PRODUCT}/"
+        f"{nome_arquivo}"
     )
 
 
-# Verifica se o arquivo já existe
-def fexiste(nome_arquivo): # Retorna True ou False, entra o nome de um arquivo
-    existe = False
-    arquivos = flistapasta()
-    for arquivo in arquivos:
-        if nome_arquivo == arquivo:
-            existe = True
-            if existe:
-                print(nome_arquivo + ' já existe')
-    return existe
-
-
-# Download
-# def fdownload(nome, url, existe):
-    # if existe == False:
-        # r = requests.get(url)
-        # if r.status_code == 200:
-            # open(nome, 'wb').write(r.content)
-            # print('Baixado o arquivo ' + nome)
-        # elif r.status_code == 404:
-            # print('Erro 404 - Arquivo não encontrado: ' + nome)
-        # else:
-            # print('Erro desconhecido')
-
-
-# ---------------------------------------------------------------------------
-# Função: fdownload
-# Revisão: 2026-12-23
+# =============================================================================
+# COMPATIBILIDADE COM FUNÇÕES DA IMPLEMENTAÇÃO ANTERIOR
 #
-# Motivos técnicos da revisão:
-#   1. Definição de timeout de conexão e leitura HTTP, evitando bloqueios
-#      indefinidos durante falhas de comunicação.
-#
-#   2. Tratamento explícito das exceções de rede e de entrada/saída.
-#
-#   3. Distinção entre arquivos indisponíveis (HTTP 404) e outros erros
-#      retornados pelo servidor.
-#
-#   4. Gravação inicial em arquivo temporário com extensão .part,
-#      evitando que downloads incompletos sejam tratados como válidos.
-#
-#   5. Validação da integridade estrutural da imagem utilizando Pillow.
-#
-#   6. Utilização de os.replace() para publicação atômica do arquivo
-#      validado no diretório de destino.
-#
-#   7. Retorno booleano indicando o sucesso ou a falha da operação.
-# ---------------------------------------------------------------------------
-def fdownload(nome, url, existe):
-    """Baixa e valida uma imagem GOES, retornando o estado da operação."""
+# As funções abaixo são mantidas para compatibilidade com scripts,
+# testes e procedimentos que ainda utilizem a implementação anterior.
+# O novo fluxo principal não utiliza download em lote nem limpeza de
+# imagens históricas no diretório de trabalho.
+# =============================================================================
 
-    if existe:
-        return True
+def imprimir(array):
+    """Imprime os elementos de uma sequência."""
 
-    arquivo_temporario = nome + '.part'
-
-    try:
-        with requests.get(
-            url,
-            timeout=(10, 60),
-            stream=True
-        ) as resposta:
-
-            if resposta.status_code == 404:
-                print(f'Erro 404 - Arquivo não encontrado: {nome}')
-                return False
-
-            resposta.raise_for_status()
-
-            with open(arquivo_temporario, 'wb') as arquivo:
-                for bloco in resposta.iter_content(chunk_size=65536):
-                    if bloco:
-                        arquivo.write(bloco)
-
-        with Image.open(arquivo_temporario) as imagem:
-            imagem.verify()
-
-        os.replace(arquivo_temporario, nome)
-
-        print(f'Baixado e validado: {nome}')
-        return True
-
-    except requests.exceptions.RequestException as erro:
-        print(f'Erro de comunicação HTTP: {erro}')
-        return False
-
-    except (OSError, ValueError, SyntaxError) as erro:
-        print(f'Erro de gravação ou validação da imagem: {erro}')
-        return False
-
-    finally:
-        try:
-            if os.path.exists(arquivo_temporario):
-                os.remove(arquivo_temporario)
-        except OSError as erro:
-            print(f'Erro ao remover arquivo temporário: {erro}')
+    for item in array:
+        print(item)
 
 
-# Arquivos da Pasta
-# def flistapasta(mostrar = False): # Retorna lista de arquivos da pasta
-    # entries = os.listdir()
-    # entries.sort()
-    # """ print(os.path.basename(__file__))
-    # print(os.path.dirname(__file__))
-    # print(__file__) """
-    # arquivos = entries.copy()
-    # arquivos.remove(os.path.basename(__file__))
-    # if mostrar == True: imprimir(arquivos)
-    # return arquivos
+def entrada_horas():
+    """Mantém a configuração histórica de uma hora de consulta."""
+
+    entrada = 1
+
+    if entrada == "":
+        horas = 1 / 3
+    else:
+        horas = int(entrada)
+
+    return horas
 
 
-# ---------------------------------------------------------------------------
-# Função: flistapasta
-# Revisão: 2026-12-23
-#
-# Motivos técnicos da revisão:
-#   1. Eliminação da chamada list.remove(), que poderia gerar ValueError
-#      caso o script não estivesse presente no diretório de trabalho.
-#
-#   2. Exclusão de diretórios da listagem de arquivos.
-#
-#   3. Preservação da ordenação lexicográfica, compatível com a
-#      nomenclatura cronológica YYYYDDDHHmm dos arquivos GOES.
-#
-#   4. Simplificação da implementação e eliminação de cópias
-#      desnecessárias da lista.
-# ---------------------------------------------------------------------------
+def fdeltas(horas=2):
+    """Retorna os atrasos históricos em intervalos de 10 minutos."""
+
+    if horas <= 0:
+        return []
+
+    deltas = []
+
+    for delta in range(int(horas * 60 + 20), 10, -10):
+        deltas.append(delta)
+
+    return deltas
+
+
 def flistapasta(mostrar=False):
     """Retorna os arquivos ordenados do diretório de trabalho."""
 
@@ -383,135 +378,462 @@ def flistapasta(mostrar=False):
     return arquivos
 
 
-# Arquivos da Pasta que começam com data
-# def flistapasta_Filter():
-    # entries = flistapasta()
-    # nome_do_arquivo = [iten for iten in entries if iten[0:11].isnumeric() == True]
-    # return nome_do_arquivo
+def fexiste(nome_arquivo):
+    """Verifica se um arquivo existe no diretório de trabalho."""
+
+    existe = nome_arquivo in flistapasta()
+
+    if existe:
+        print(f"{nome_arquivo} já existe")
+
+    return existe
 
 
-# ---------------------------------------------------------------------------
-# Função: flistapasta_Filter
-# Revisão: 2026-12-23
-#
-# Motivos técnicos da revisão:
-#   1. Substituição da filtragem genérica baseada exclusivamente nos
-#      primeiros 11 caracteres numéricos do nome do arquivo.
-#
-#   2. Verificação do sufixo completo correspondente à configuração
-#      atual do satélite, instrumento, cobertura, produto e resolução.
-#
-#   3. Prevenção da seleção ou exclusão acidental de arquivos que
-#      não correspondem ao padrão de nomenclatura do produto GOES.
-#
-#   4. Exclusão implícita de arquivos temporários e downloads parciais.
-#
-#   5. Preservação da ordenação cronológica dos arquivos.
-#
-# Observação:
-#   Arquivos pertencentes a outros satélites, produtos ou resoluções
-#   não serão selecionados nem removidos automaticamente.
-#   Isso inclui as imagens legadas do GOES-16.
-# ---------------------------------------------------------------------------
-def flistapasta_Filter():
-    """Retorna somente os arquivos correspondentes ao produto GOES atual."""
+def fdownload(nome, url, existe):
+    """
+    Implementação histórica de download para arquivo.
 
-    sufixo = (
-        f'_{GOES_SATELLITE}-'
-        f'{GOES_INSTRUMENT}-'
-        f'{GOES_SECTOR}-'
-        f'{GOES_PRODUCT}-'
-        f'{GOES_RESOLUTION}.jpg'
-    )
+    Mantida exclusivamente para compatibilidade. O novo fluxo utiliza
+    download_image(), que mantém o conteúdo em memória até a aplicação.
+    """
 
-    return [
-        nome
-        for nome in flistapasta()
-        if nome.endswith(sufixo)
-        and len(nome) == 11 + len(sufixo)
-        and nome[:11].isascii()
-        and nome[:11].isdigit()
-    ]
+    if existe:
+        return True
 
+    arquivo_temporario = nome + ".part"
 
-# ---------------------------------------------------------------------------
-# Implementações legadas da interface com a API Win32.
-#
-# As funções abaixo foram substituídas pela implementação atualizada
-# de change_wallpaper(), que utiliza diretamente a variante Unicode
-# da função SystemParametersInfo.
-# ---------------------------------------------------------------------------
+    try:
+        with requests.get(
+            url,
+            timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, HTTP_READ_TIMEOUT_SECONDS),
+            stream=True,
+            headers={"User-Agent": HTTP_USER_AGENT},
+        ) as resposta:
 
-# def is_64_windows():
-    # """Find out how many bits is OS. """
-    # return struct.calcsize('P') * 8 == 64
+            if resposta.status_code == 404:
+                print(f"Erro 404 - Arquivo não encontrado: {nome}")
+                return False
 
+            resposta.raise_for_status()
 
-# def get_sys_parameters_info():
-    # """Based on if this is 32bit or 64bit returns correct version of SystemParametersInfo function. """
-    # return ctypes.windll.user32.SystemParametersInfoW if is_64_windows() \
-        # else ctypes.windll.user32.SystemParametersInfoA
+            with open(arquivo_temporario, "wb") as arquivo:
+                for bloco in resposta.iter_content(
+                    chunk_size=DOWNLOAD_CHUNK_SIZE
+                ):
+                    if bloco:
+                        arquivo.write(bloco)
 
+        with Image.open(arquivo_temporario) as imagem:
+            imagem.verify()
 
-# def change_wallpaper(WALLPAPER_PATH):
-    # SPI_SETDESKWALLPAPER = 20
-    # sys_parameters_info = get_sys_parameters_info()
-    # r = sys_parameters_info(SPI_SETDESKWALLPAPER, 0, WALLPAPER_PATH, 3)
+        os.replace(arquivo_temporario, nome)
 
-    # When the SPI_SETDESKWALLPAPER flag is used, SystemParametersInfo returns TRUE unless there is an error (like when the specified file doesn't exist).
-    # if not r:
-        # print(ctypes.WinError())
+        print(f"Baixado e validado: {nome}")
+        return True
 
-
-# ---------------------------------------------------------------------------
-# Função: change_wallpaper
-# Revisão: 2026-12-23
-#
-# Motivos técnicos da revisão:
-#   1. Utilização direta da versão Unicode (SystemParametersInfoW)
-#      da API Win32, independentemente da arquitetura de 32 ou 64 bits.
-#
-#   2. Eliminação da associação incorreta entre a arquitetura do
-#      processo e as variantes ANSI (A) e Unicode (W) da API.
-#
-#   3. Definição explícita dos tipos dos argumentos e do retorno
-#      da função nativa por meio de ctypes.
-#
-#   4. Substituição dos valores numéricos literais por constantes
-#      identificadas semanticamente.
-#
-#   5. Captura adequada dos códigos de erro da API do Windows.
-#
-#   6. Retorno booleano indicando o sucesso ou a falha da operação.
-#
-# Constantes da API Win32:
-#   SPI_SETDESKWALLPAPER:
-#       Solicita a alteração do papel de parede da área de trabalho.
-#
-#   SPIF_UPDATEINIFILE:
-#       Solicita a atualização das configurações persistentes do usuário.
-#
-#   SPIF_SENDCHANGE:
-#       Notifica as aplicações sobre a alteração das configurações.
-#
-# Compatibilidade:
-#   Microsoft Windows, em processos de 32 ou 64 bits.
-#   Suporte a caminhos contendo caracteres Unicode.
-# ---------------------------------------------------------------------------
-def change_wallpaper(WALLPAPER_PATH):
-    """Altera o papel de parede do Windows utilizando a API Win32."""
-
-    SPI_SETDESKWALLPAPER = 0x0014
-    SPIF_UPDATEINIFILE = 0x0001
-    SPIF_SENDCHANGE = 0x0002
-
-    WALLPAPER_PATH = os.path.abspath(WALLPAPER_PATH)
-
-    if not os.path.isfile(WALLPAPER_PATH):
-        print(f'Arquivo inexistente: {WALLPAPER_PATH}')
+    except requests.exceptions.RequestException as erro:
+        print(f"Erro de comunicação HTTP: {erro}")
         return False
 
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    except (OSError, ValueError, SyntaxError) as erro:
+        print(f"Erro de gravação ou validação da imagem: {erro}")
+        return False
+
+    finally:
+        try:
+            if os.path.exists(arquivo_temporario):
+                os.remove(arquivo_temporario)
+        except OSError as erro:
+            print(f"Erro ao remover arquivo temporário: {erro}")
+
+
+# =============================================================================
+# DOWNLOAD E VALIDAÇÃO EM MEMÓRIA
+# =============================================================================
+
+def validate_image_bytes(content):
+    """
+    Valida uma imagem JPEG recebida em memória.
+
+    A validação inclui:
+      - conteúdo não vazio;
+      - formato JPEG;
+      - dimensões esperadas;
+      - decodificação integral da imagem.
+
+    A imagem não é gravada em disco durante esta etapa.
+    """
+
+    if not content:
+        raise InvalidImageError("O conteúdo recebido está vazio.")
+
+    try:
+        with Image.open(BytesIO(content)) as imagem:
+            if imagem.format != "JPEG":
+                raise InvalidImageError(
+                    f"Formato inesperado: {imagem.format!r}; esperado JPEG."
+                )
+
+            dimensoes_esperadas = tuple(
+                int(valor) for valor in GOES_RESOLUTION.split("x")
+            )
+
+            if imagem.size != dimensoes_esperadas:
+                raise InvalidImageError(
+                    f"Dimensões inesperadas: {imagem.size}; "
+                    f"esperadas: {dimensoes_esperadas}."
+                )
+
+            largura, altura = imagem.size
+
+            # Força a decodificação dos dados, permitindo detectar
+            # arquivos truncados ou com conteúdo JPEG inconsistente.
+            imagem.load()
+
+    except InvalidImageError:
+        raise
+
+    except (OSError, ValueError, SyntaxError) as erro:
+        raise InvalidImageError(
+            f"Não foi possível decodificar a imagem: {erro}"
+        ) from erro
+
+    return largura, altura
+
+
+def download_image(candidate, session=None):
+    """
+    Baixa uma imagem candidata para memória RAM e valida seu conteúdo.
+
+    Retorno:
+      DownloadedImage: imagem válida.
+      None: servidor respondeu HTTP 404.
+
+    Exceções:
+      RetryableDownloadError: falha de rede ou erro HTTP transitório.
+      InvalidImageError: conteúdo recebido não corresponde a uma imagem válida.
+    """
+
+    cliente = session or requests.Session()
+
+    try:
+        with cliente.get(
+            candidate.url,
+            timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, HTTP_READ_TIMEOUT_SECONDS),
+            stream=True,
+            headers={"User-Agent": HTTP_USER_AGENT},
+        ) as resposta:
+
+            if resposta.status_code == 404:
+                return None
+
+            if resposta.status_code == 429 or resposta.status_code >= 500:
+                raise RetryableDownloadError(
+                    f"Servidor NOAA respondeu HTTP {resposta.status_code}."
+                )
+
+            try:
+                resposta.raise_for_status()
+            except requests.exceptions.HTTPError as erro:
+                raise RetryableDownloadError(
+                    f"Erro HTTP ao consultar {candidate.filename}: {erro}"
+                ) from erro
+
+            conteudo = bytearray()
+
+            for bloco in resposta.iter_content(
+                chunk_size=DOWNLOAD_CHUNK_SIZE
+            ):
+                if not bloco:
+                    continue
+
+                conteudo.extend(bloco)
+
+                if len(conteudo) > MAX_DOWNLOAD_BYTES:
+                    raise InvalidImageError(
+                        "O download excedeu o limite máximo configurado."
+                    )
+
+        content = bytes(conteudo)
+        largura, altura = validate_image_bytes(content)
+
+        digest = hashlib.sha256(content).hexdigest()
+
+        return DownloadedImage(
+            candidate=candidate,
+            content=content,
+            sha256=digest,
+            width=largura,
+            height=altura,
+        )
+
+    except RetryableDownloadError:
+        raise
+
+    except InvalidImageError:
+        raise
+
+    except requests.exceptions.RequestException as erro:
+        raise RetryableDownloadError(
+            f"Falha de comunicação durante o download: {erro}"
+        ) from erro
+
+    finally:
+        if session is None:
+            cliente.close()
+
+
+def find_latest_image(
+    last_applied_timestamp=None,
+    now=None,
+    session=None,
+):
+    """
+    Localiza e baixa a imagem válida mais recente disponível.
+
+    Os candidatos são consultados em ordem decrescente. Um HTTP 404
+    indica que aquele timestamp ainda não está disponível e permite
+    consultar o candidato imediatamente anterior.
+
+    Se houver falha transitória de comunicação, a procura é
+    interrompida para que a política de retry seja aplicada.
+
+    Imagens anteriores ou iguais ao último timestamp aplicado
+    são ignoradas.
+    """
+
+    if last_applied_timestamp is not None:
+        ultimo_timestamp = parse_timestamp(last_applied_timestamp)
+    else:
+        ultimo_timestamp = None
+
+    candidatos = generate_candidates(now=now)
+
+    cliente = session or requests.Session()
+
+    try:
+        for candidate in candidatos:
+
+            if (
+                ultimo_timestamp is not None
+                and candidate.timestamp <= ultimo_timestamp
+            ):
+                continue
+
+            try:
+                imagem = download_image(candidate, session=cliente)
+
+            except InvalidImageError as erro:
+                print(
+                    f"Imagem candidata inválida: "
+                    f"{candidate.filename} | {erro}"
+                )
+                continue
+
+            if imagem is None:
+                continue
+
+            print(
+                f"Imagem disponível: {candidate.filename} "
+                f"| SHA-256: {imagem.sha256}"
+            )
+
+            return imagem
+
+        return None
+
+    finally:
+        if session is None:
+            cliente.close()
+
+
+# =============================================================================
+# ARMAZENAMENTO TEMPORÁRIO E ESTADO DA APLICAÇÃO
+# =============================================================================
+
+def ensure_temp_directory():
+    """Cria o diretório temporário da aplicação, se necessário."""
+
+    TEMP_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    return TEMP_DIRECTORY
+
+
+def state_file_path():
+    """Retorna o caminho do arquivo de estado operacional."""
+
+    return ensure_temp_directory() / STATE_FILENAME
+
+
+def load_state():
+    """
+    Recupera o estado da última imagem aplicada.
+
+    O estado é persistido em JSON para evitar que uma reinicialização
+    faça o programa voltar a consultar e aplicar imagens antigas.
+    """
+
+    caminho = state_file_path()
+
+    if not caminho.is_file():
+        return None
+
+    try:
+        with caminho.open("r", encoding="utf-8") as arquivo:
+            dados = json.load(arquivo)
+
+        timestamp = dados["timestamp"]
+        filename = dados["filename"]
+        digest = dados["sha256"]
+
+        parse_timestamp(timestamp)
+
+        caminho_imagem = TEMP_DIRECTORY / filename
+
+        if not caminho_imagem.is_file():
+            print(
+                "Arquivo de estado encontrado, mas a imagem temporária "
+                "correspondente não existe."
+            )
+            return None
+
+        return ApplicationState(
+            timestamp=timestamp,
+            filename=filename,
+            sha256=digest,
+        )
+
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as erro:
+        print(f"Não foi possível recuperar o estado anterior: {erro}")
+        return None
+
+
+def save_state(state):
+    """Grava o estado operacional de maneira atômica."""
+
+    caminho = state_file_path()
+    temporario = caminho.with_suffix(".json.part")
+
+    dados = {
+        "timestamp": state.timestamp,
+        "filename": state.filename,
+        "sha256": state.sha256,
+    }
+
+    try:
+        with temporario.open("w", encoding="utf-8", newline="\n") as arquivo:
+            json.dump(dados, arquivo, ensure_ascii=False, indent=4)
+            arquivo.write("\n")
+            arquivo.flush()
+            os.fsync(arquivo.fileno())
+
+        os.replace(temporario, caminho)
+
+    finally:
+        try:
+            if temporario.exists():
+                temporario.unlink()
+        except OSError as erro:
+            print(f"Não foi possível remover o estado temporário: {erro}")
+
+
+def create_temp_image(downloaded_image):
+    """
+    Materializa a imagem validada em arquivo temporário.
+
+    O conteúdo permanece em RAM até esta etapa. A gravação em disco
+    é necessária porque SystemParametersInfoW recebe um caminho de
+    arquivo para definir o papel de parede.
+    """
+
+    ensure_temp_directory()
+
+    timestamp = downloaded_image.candidate.timestamp.strftime("%Y%j%H%M")
+    identificador = downloaded_image.sha256[:12]
+
+    filename = f"{TEMP_IMAGE_PREFIX}{timestamp}_{identificador}.jpg"
+    destino = TEMP_DIRECTORY / filename
+    temporario = TEMP_DIRECTORY / f"{filename}.part"
+
+    if destino.exists():
+        return destino
+
+    try:
+        with temporario.open("wb") as arquivo:
+            arquivo.write(downloaded_image.content)
+            arquivo.flush()
+            os.fsync(arquivo.fileno())
+
+        os.replace(temporario, destino)
+
+    finally:
+        try:
+            if temporario.exists():
+                temporario.unlink()
+        except OSError as erro:
+            print(f"Não foi possível remover arquivo parcial: {erro}")
+
+    return destino
+
+
+def cleanup_temp_files(active_filename):
+    """
+    Remove imagens temporárias obsoletas da aplicação.
+
+    Somente arquivos com o prefixo próprio da aplicação são removidos.
+    O arquivo atualmente aplicado é preservado.
+    """
+
+    ensure_temp_directory()
+
+    for caminho in TEMP_DIRECTORY.iterdir():
+
+        if not caminho.is_file():
+            continue
+
+        if caminho.name == STATE_FILENAME:
+            continue
+
+        if caminho.name == active_filename:
+            continue
+
+        if not (
+            caminho.name.startswith(TEMP_IMAGE_PREFIX)
+            or caminho.name.endswith(".part")
+            or caminho.name == "state.json.part"
+        ):
+            continue
+
+        try:
+            caminho.unlink()
+            print(f"Temporário removido: {caminho.name}")
+
+        except OSError as erro:
+            print(f"Não foi possível remover {caminho.name}: {erro}")
+
+
+# =============================================================================
+# INTERFACE COM A API NATIVA DO WINDOWS
+# =============================================================================
+
+def change_wallpaper(WALLPAPER_PATH):
+    """
+    Altera o papel de parede utilizando SystemParametersInfoW.
+
+    A função utiliza explicitamente a variante Unicode da API Win32,
+    independentemente da arquitetura do processo.
+    """
+
+    if os.name != "nt":
+        print("A alteração do wallpaper está disponível somente no Windows.")
+        return False
+
+    wallpaper_path = os.path.abspath(os.fspath(WALLPAPER_PATH))
+
+    if not os.path.isfile(wallpaper_path):
+        print(f"Arquivo inexistente: {wallpaper_path}")
+        return False
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
 
     system_parameters_info = user32.SystemParametersInfoW
 
@@ -519,7 +841,7 @@ def change_wallpaper(WALLPAPER_PATH):
         ctypes.c_uint,
         ctypes.c_uint,
         ctypes.c_wchar_p,
-        ctypes.c_uint
+        ctypes.c_uint,
     ]
 
     system_parameters_info.restype = ctypes.c_int
@@ -529,307 +851,271 @@ def change_wallpaper(WALLPAPER_PATH):
     resultado = system_parameters_info(
         SPI_SETDESKWALLPAPER,
         0,
-        WALLPAPER_PATH,
-        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+        wallpaper_path,
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
     )
 
     if not resultado:
-        print(ctypes.WinError(ctypes.get_last_error()))
+        erro = ctypes.WinError(ctypes.get_last_error())
+        print(f"Falha ao alterar o wallpaper: {erro}")
         return False
 
     return True
 
 
-# ---------------------------------------------------------------------------
-# Implementação legada da função mudar_Wallpaper.
-#
-# Preservada para documentação histórica, incluindo o caminho absoluto
-# anteriormente utilizado e os experimentos de redimensionamento.
-# ---------------------------------------------------------------------------
+def get_current_wallpaper():
+    """Consulta o caminho do wallpaper atualmente registrado no Windows."""
 
-# def mudar_Wallpaper():
-    # CAMINHO = r"C:\Users\Guterman Junior\Pictures\WallpaperGOES"
-    # Nome = flistapasta_Filter()[-1]
-    # WALLPAPER_PATH = CAMINHO + "\\" + Nome
-    # image = Image.open(WALLPAPER_PATH)
-
-    # Diminuição de resolução para ajuste de tela no Windows 10
-    # new_image = image.resize((1080,1080))
-    # new_image.save('TEMP\\1080x1080_' + Nome)
-    # WALLPAPER_PATH = r'C:\Users\Guterman Junior\Pictures\WallpaperGOES\TEMP\\1080x1080_' + str(Nome)
-
-    #time.sleep(3)
-    # change_wallpaper(WALLPAPER_PATH)
-    # print(str(datetime.datetime.now()) + ' || Esperado GOES: ' + fdatahora() + ' || Formato de agora: ' + fdatahora(3*60))
-    # print(str(datetime.datetime.now()) + ' -----> Wallpaper atualizado para o arquivo ' + Nome)
-
-
-# ---------------------------------------------------------------------------
-# Função: mudar_Wallpaper
-# Revisão: 2026-12-23
-#
-# Motivos técnicos da revisão:
-#   1. Verificação da existência de imagens antes do acesso aos
-#      elementos da lista, prevenindo IndexError.
-#
-#   2. Eliminação do caminho absoluto dependente do nome do usuário
-#      e da estrutura de diretórios de uma instalação específica.
-#
-#   3. Utilização do caminho absoluto calculado dinamicamente.
-#
-#   4. Validação da imagem antes de sua aplicação como wallpaper.
-#
-#   5. Tentativa de utilização de imagens anteriores caso a imagem
-#      mais recente esteja corrompida ou indisponível.
-#
-#   6. Preservação do wallpaper atual caso nenhuma imagem válida
-#      possa ser aplicada.
-#
-#   7. Registro do sucesso somente após confirmação da API do Windows.
-#
-#   8. Retorno do nome do arquivo aplicado, permitindo que a rotina
-#      de limpeza preserve a imagem utilizada pelo sistema.
-#
-#   9. Registro temporal em formato ISO 8601, incluindo o deslocamento
-#      do fuso horário local em relação ao UTC.
-#
-# Observação:
-#   A função não redimensiona nem modifica a imagem original.
-#   Os experimentos legados de redimensionamento foram preservados
-#   exclusivamente como comentários na implementação anterior.
-# ---------------------------------------------------------------------------
-def mudar_Wallpaper():
-    """Aplica a imagem GOES válida mais recente como wallpaper."""
-
-    arquivos = flistapasta_Filter()
-
-    if not arquivos:
-        print('Nenhuma imagem disponível. Wallpaper mantido.')
+    if os.name != "nt":
         return None
 
-    for Nome in reversed(arquivos):
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    system_parameters_info = user32.SystemParametersInfoW
 
-        WALLPAPER_PATH = os.path.abspath(Nome)
+    system_parameters_info.argtypes = [
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_wchar_p,
+        ctypes.c_uint,
+    ]
 
-        try:
-            with Image.open(WALLPAPER_PATH) as imagem:
-                imagem.verify()
+    system_parameters_info.restype = ctypes.c_int
 
-        except (OSError, ValueError, SyntaxError) as erro:
-            print(f'Imagem inválida: {Nome} | {erro}')
-            continue
+    buffer = ctypes.create_unicode_buffer(32768)
 
-        if change_wallpaper(WALLPAPER_PATH):
+    resultado = system_parameters_info(
+        SPI_GETDESKWALLPAPER,
+        len(buffer),
+        buffer,
+        0,
+    )
 
-            agora = datetime.datetime.now().astimezone()
+    if not resultado:
+        return None
 
-            print(
-                f'{agora.isoformat(timespec="seconds")} '
-                f'|| Esperado GOES: {fdatahora()}'
-            )
-
-            print(
-                f'{agora.isoformat(timespec="seconds")} '
-                f'-----> Wallpaper atualizado para o arquivo {Nome}'
-            )
-
-            return Nome
-
-    print('Nenhuma imagem pôde ser aplicada. Wallpaper mantido.')
-    return None
+    return Path(buffer.value) if buffer.value else None
 
 
-# ---------------------------------------------------------------------------
-# Implementação legada da função fremove_old_files.
-# ---------------------------------------------------------------------------
+# =============================================================================
+# APLICAÇÃO E CONFIRMAÇÃO DA IMAGEM
+# =============================================================================
 
-# def fremove_old_files():
-    # arquivos_pasta = flistapasta_Filter()
-    # deltas = fdeltas(entrada_horas())
-    # ultimos_arquivos = []
-    # for delta in deltas:
-        # nome = fdownload_file(delta)
-        # ultimos_arquivos.append(nome)
-    # #imprimir(ultimos_arquivos)
-    # arquivos_apagar = []
-    # for arquivo in arquivos_pasta:
-        # if arquivo not in ultimos_arquivos:
-            # arquivos_apagar.append(arquivo)
-    # #imprimir(arquivos_apagar)
+def apply_downloaded_image(downloaded_image, previous_state=None):
+    """
+    Aplica uma imagem nova e atualiza o estado somente após sucesso.
 
-    # for arquivo_a_deletar in arquivos_apagar:
-        # if os.path.exists(arquivo_a_deletar):
-            # os.remove(arquivo_a_deletar)
-        # else:
-            # print(f"Não foi possível apagar o {arquivo_a_deletar}")
+    A imagem anterior permanece disponível caso a aplicação da nova
+    imagem falhe. A limpeza ocorre somente depois da atualização do
+    estado operacional.
+    """
 
+    timestamp = downloaded_image.candidate.timestamp.strftime("%Y%j%H%M")
 
-# ---------------------------------------------------------------------------
-# Função: fremove_old_files
-# Revisão: 2026-12-23
-#
-# Motivos técnicos da revisão:
-#   1. Preservação explícita da imagem aplicada como wallpaper,
-#      independentemente de sua idade.
-#
-#   2. Utilização de conjuntos (set) para melhorar a eficiência das
-#      operações de verificação de pertencimento.
-#
-#   3. Restrição da exclusão aos arquivos reconhecidos pela função
-#      flistapasta_Filter().
-#
-#   4. Tratamento individual de erros de exclusão, evitando que
-#      problemas de permissão ou acesso encerrem o programa.
-#
-#   5. Interrupção da limpeza quando não houver confirmação de uma
-#      imagem aplicada com sucesso.
-#
-# Política de retenção:
-#   A janela temporal de retenção continua sendo determinada pelas
-#   funções entrada_horas() e fdeltas(), preservando o comportamento
-#   operacional da implementação original.
-#
-#   A imagem efetivamente aplicada como wallpaper constitui uma
-#   exceção à política temporal e deverá ser preservada.
-#
-# Observação:
-#   A exclusão é definitiva, realizada por os.remove(), sem envio
-#   dos arquivos para a Lixeira do Windows.
-# ---------------------------------------------------------------------------
-def fremove_old_files(arquivo_preservado=None):
-    """Remove imagens antigas, preservando o wallpaper aplicado."""
+    if (
+        previous_state is not None
+        and timestamp <= previous_state.timestamp
+    ):
+        print("Imagem ignorada: timestamp não é mais recente.")
+        return previous_state
 
-    if arquivo_preservado is None:
-        print('Limpeza suspensa: nenhum wallpaper confirmado.')
-        return
+    caminho_imagem = create_temp_image(downloaded_image)
 
-    arquivos_pasta = flistapasta_Filter()
+    if not change_wallpaper(caminho_imagem):
+        print("Wallpaper anterior preservado.")
+        return previous_state
 
-    deltas = fdeltas(entrada_horas())
+    novo_estado = ApplicationState(
+        timestamp=timestamp,
+        filename=caminho_imagem.name,
+        sha256=downloaded_image.sha256,
+    )
 
-    ultimos_arquivos = {
-        fdownload_file(delta)
-        for delta in deltas
-    }
+    try:
+        save_state(novo_estado)
 
-    ultimos_arquivos.add(arquivo_preservado)
+    except OSError as erro:
+        # O Windows já recebeu a nova imagem. Preservamos ambos os
+        # arquivos para evitar apagar um arquivo ainda referenciado.
+        print(
+            "Wallpaper aplicado, mas não foi possível persistir "
+            f"o estado: {erro}"
+        )
+        return novo_estado
 
-    for arquivo in arquivos_pasta:
+    cleanup_temp_files(active_filename=caminho_imagem.name)
 
-        if arquivo not in ultimos_arquivos:
+    agora = datetime.datetime.now().astimezone()
 
-            try:
-                os.remove(arquivo)
-                print(f'Arquivo antigo removido: {arquivo}')
+    print(
+        f"{agora.isoformat(timespec='seconds')} "
+        f"|| GOES: {timestamp}"
+    )
 
-            except OSError as erro:
-                print(f'Não foi possível remover {arquivo}: {erro}')
+    print(
+        f"{agora.isoformat(timespec='seconds')} "
+        f"-----> Wallpaper atualizado: {caminho_imagem.name}"
+    )
+
+    return novo_estado
 
 
-# ---------------------------------------------------------------------------
-# Implementação legada da função main.
-# ---------------------------------------------------------------------------
+# =============================================================================
+# CICLO DE ATUALIZAÇÃO
+# =============================================================================
 
-# def main():
-    # while True:
-        # deltas = fdeltas(entrada_horas())
-        # for delta in deltas:
-            # nome = fdownload_file(delta)
-            # url = furl(nome)
-            # fdownload(nome, url, fexiste(nome))
-        # fremove_old_files()
-        # mudar_Wallpaper()
-        # time.sleep(1*60*10)
-        # #input('Ok?') # hold final
+def update_cycle(session=None):
+    """
+    Executa um ciclo completo de atualização.
 
-# main()
+    Sequência:
+      1. Recuperar o estado anterior.
+      2. Procurar uma imagem mais recente.
+      3. Baixar e validar em memória.
+      4. Materializar temporariamente.
+      5. Aplicar pelo Windows.
+      6. Persistir o estado e limpar temporários obsoletos.
+
+    O wallpaper atual é preservado quando não existe uma imagem nova
+    ou quando ocorre uma falha.
+    """
+
+    estado_anterior = load_state()
+
+    timestamp_anterior = (
+        estado_anterior.timestamp
+        if estado_anterior is not None
+        else None
+    )
+
+    imagem = find_latest_image(
+        last_applied_timestamp=timestamp_anterior,
+        session=session,
+    )
+
+    if imagem is None:
+        print("Nenhuma imagem mais recente disponível. Wallpaper mantido.")
+        return estado_anterior
+
+    return apply_downloaded_image(
+        imagem,
+        previous_state=estado_anterior,
+    )
 
 
-# ---------------------------------------------------------------------------
-# Função: main
-# Revisão: 2026-12-23
-#
-# Motivos técnicos da revisão:
-#   1. Reorganização da sequência de operações:
-#      download -> validação -> aplicação -> limpeza.
-#
-#   2. Preservação dos arquivos existentes quando não for possível
-#      aplicar uma imagem válida como wallpaper.
-#
-#   3. Centralização do intervalo de atualização em uma constante.
-#
-#   4. Utilização de time.monotonic() para compensar o tempo gasto
-#      no processamento e nos downloads, reduzindo a deriva temporal
-#      entre os ciclos de atualização.
-#
-#   5. Tratamento de KeyboardInterrupt para encerramento controlado
-#      mediante Ctrl+C.
-#
-#   6. Utilização da cláusula if __name__ == '__main__', permitindo
-#      importar o módulo em testes automatizados sem iniciar
-#      automaticamente o ciclo infinito de execução.
-#
-# Considerações temporais:
-#   O relógio monotônico é utilizado exclusivamente para medir
-#   intervalos de tempo, não sendo afetado por alterações manuais
-#   do relógio civil ou por correções de horário do sistema.
-#
-#   O relógio UTC continua sendo utilizado pela função fdatahora()
-#   para determinar os identificadores temporais das imagens GOES.
-#
-#   Caso o processamento ultrapasse o intervalo de atualização,
-#   o próximo ciclo será iniciado sem espera adicional.
-#
-# Intervalo nominal:
-#   600 segundos (10 minutos).
-# ---------------------------------------------------------------------------
+# =============================================================================
+# POLÍTICA DE RETRY E AGENDAMENTO
+# =============================================================================
 
-INTERVALO_ATUALIZACAO = 10 * 60
+def retry_delay(attempt):
+    """Retorna o intervalo de espera com backoff exponencial limitado."""
+
+    indice = max(0, min(attempt, len(RETRY_DELAYS_SECONDS) - 1))
+    return RETRY_DELAYS_SECONDS[indice]
 
 
 def main():
-    """Executa continuamente o ciclo de atualização do wallpaper."""
+    """
+    Executa continuamente o mecanismo de atualização do wallpaper.
+
+    O intervalo entre ciclos é medido com time.monotonic(), evitando
+    deriva causada pelo tempo gasto em downloads e processamento.
+
+    Falhas transitórias de comunicação acionam retry progressivo.
+    O wallpaper atual não é removido durante as tentativas.
+    """
+
+    if os.name != "nt":
+        raise RuntimeError(
+            "geostationaryWallpaper requer Microsoft Windows."
+        )
+
+    ensure_temp_directory()
+
+    estado = load_state()
+
+    if estado is not None:
+        caminho_ativo = TEMP_DIRECTORY / estado.filename
+
+        # Se o arquivo registrado não corresponde mais ao wallpaper
+        # do Windows, não o removemos automaticamente. A consulta
+        # serve apenas para diagnóstico e recuperação conservadora.
+        wallpaper_windows = get_current_wallpaper()
+
+        if wallpaper_windows is not None:
+            try:
+                mesmo_arquivo = (
+                    wallpaper_windows.resolve()
+                    == caminho_ativo.resolve()
+                )
+            except OSError:
+                mesmo_arquivo = False
+
+            if not mesmo_arquivo:
+                print(
+                    "O wallpaper registrado pela aplicação difere "
+                    "do caminho atualmente informado pelo Windows."
+                )
+
+    tentativa_retry = 0
+
+    print("geostationaryWallpaper iniciado.")
+    print(f"Diretório temporário: {TEMP_DIRECTORY}")
+    print(
+        f"Intervalo de atualização: "
+        f"{INTERVALO_ATUALIZACAO} segundos."
+    )
 
     try:
         while True:
 
             inicio_ciclo = time.monotonic()
 
-            deltas = fdeltas(entrada_horas())
+            try:
+                estado = update_cycle()
+                tentativa_retry = 0
 
-            for delta in deltas:
-                nome = fdownload_file(delta)
-                url = furl(nome)
+            except RetryableDownloadError as erro:
+                espera = retry_delay(tentativa_retry)
+                tentativa_retry += 1
 
-                fdownload(nome, url, fexiste(nome))
+                print(f"Falha transitória: {erro}")
+                print(f"Nova tentativa em {espera} segundos.")
 
-            arquivo_aplicado = mudar_Wallpaper()
+                time.sleep(espera)
+                continue
 
-            fremove_old_files(arquivo_aplicado)
+            except (OSError, ValueError) as erro:
+                espera = retry_delay(tentativa_retry)
+                tentativa_retry += 1
+
+                print(f"Falha operacional: {erro}")
+                print(f"Nova tentativa em {espera} segundos.")
+
+                time.sleep(espera)
+                continue
 
             tempo_decorrido = time.monotonic() - inicio_ciclo
 
             tempo_espera = max(
                 0,
-                INTERVALO_ATUALIZACAO - tempo_decorrido
+                INTERVALO_ATUALIZACAO - tempo_decorrido,
             )
 
             time.sleep(tempo_espera)
 
     except KeyboardInterrupt:
-        print('\nPrograma encerrado pelo usuário.')
+        print("\nPrograma encerrado pelo usuário.")
+
+    finally:
+        # O arquivo de imagem ativo NÃO é removido no encerramento.
+        # O Windows pode continuar utilizando seu caminho após o
+        # término do processo Python.
+        print("Encerramento concluído. Wallpaper temporário preservado.")
 
 
-# ---------------------------------------------------------------------------
-# Ponto de entrada do programa
-# Revisão: 2026-12-23
-#
-# A execução de main() ocorre somente quando este arquivo é executado
-# diretamente pelo interpretador Python.
-#
-# A importação do módulo por outros scripts ou ferramentas de teste
-# não inicia automaticamente o ciclo de aquisição de imagens.
-# ---------------------------------------------------------------------------
+# =============================================================================
+# PONTO DE ENTRADA
+# =============================================================================
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
