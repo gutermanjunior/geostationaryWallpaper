@@ -1,0 +1,108 @@
+
+# =============================================================================
+# GEOSTATIONARY WALLPAPER
+# Development tooling configuration
+#
+# Finalidade:
+#   Centralizar as configurações das ferramentas de desenvolvimento,
+#   análise estática, formatação e testes automatizados.
+#
+# Compatibilidade pretendida:
+#   Python >= 3.12
+# =============================================================================
+
+
+# =============================================================================
+# RUFF — CONFIGURAÇÃO GERAL
+# =============================================================================
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+indent-width = 4
+
+extend-exclude = [
+    "geostationary_old.py",
+]
+
+
+# =============================================================================
+# RUFF — ANÁLISE ESTÁTICA
+# =============================================================================
+
+[tool.ruff.lint]
+
+select = [
+    "E",    # Erros de estilo PEP 8
+    "W",    # Avisos de estilo PEP 8
+    "F",    # Pyflakes
+    "I",    # Organização dos imports
+    "UP",   # Modernização da sintaxe Python
+    "B",    # Possíveis erros de programação
+    "SIM",  # Simplificação de código
+]
+
+ignore = [
+    "E501", # Comprimento de linha tratado separadamente
+]
+
+
+# =============================================================================
+# RUFF — FORMATAÇÃO
+# =============================================================================
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+skip-magic-trailing-comma = false
+
+
+# =============================================================================
+# PYTEST — TESTES AUTOMATIZADOS
+# =============================================================================
+
+[tool.pytest.ini_options]
+
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+]
+
+markers = [
+    "unit: testes unitários",
+    "integration: testes de integração",
+    "network: testes que exigem acesso à rede",
+    "platform: testes dependentes do sistema operacional",
+]
+
+
+# =============================================================================
+# COVERAGE — COBERTURA DE TESTES
+# =============================================================================
+
+[tool.coverage.run]
+
+branch = true
+source = ["geostationary"]
+
+
+[tool.coverage.report]
+
+show_missing = true
+skip_covered = false
+precision = 2
+
+
+[tool.coverage.html]
+
+directory = "htmlcov"
