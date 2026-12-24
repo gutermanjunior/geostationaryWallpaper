@@ -173,6 +173,3 @@ $RECYCLE.BIN/
 !requirements.txt
 !requirements-dev.txt
 !config.example.toml
-
-*.jpg
-*.pyc
