@@ -1,0 +1,175 @@
+
+# =============================================================================
+# GEOSTATIONARY WALLPAPER
+# Git ignore rules
+#
+# Finalidade:
+#   Excluir arquivos gerados automaticamente, ambientes locais,
+#   imagens adquiridas e artefatos de desenvolvimento.
+#
+#   Preservar código-fonte, documentação, testes e recursos visuais
+#   destinados à publicação no GitHub.
+# =============================================================================
+
+
+# =============================================================================
+# PYTHON — BYTECODE E CACHE
+# =============================================================================
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+
+# =============================================================================
+# AMBIENTES VIRTUAIS
+# =============================================================================
+
+.venv/
+venv/
+env/
+ENV/
+
+
+# =============================================================================
+# EMPACOTAMENTO E DISTRIBUIÇÃO
+# =============================================================================
+
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+*.whl
+pip-wheel-metadata/
+
+
+# =============================================================================
+# TESTES E COBERTURA
+# =============================================================================
+
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.hypothesis/
+.tox/
+.nox/
+
+
+# =============================================================================
+# ANÁLISE ESTÁTICA E FORMATAÇÃO
+# =============================================================================
+
+.ruff_cache/
+.mypy_cache/
+.pyre/
+.pytype/
+
+
+# =============================================================================
+# IMAGENS METEOROLÓGICAS — IMPLEMENTAÇÃO ATUAL
+#
+# Excluir imagens GOES adquiridas na raiz do repositório,
+# preservando imagens de documentação e capturas de tela.
+# =============================================================================
+
+/[0-9]*_GOES*-ABI-*.jpg
+/[0-9]*_GOES*-ABI-*.jpeg
+/[0-9]*_GOES*-ABI-*.png
+
+
+# =============================================================================
+# DOWNLOADS TEMPORÁRIOS
+# =============================================================================
+
+*.part
+*.download
+
+
+# =============================================================================
+# ARMAZENAMENTO OPERACIONAL
+#
+# Diretórios reservados para dados gerados pela aplicação.
+# =============================================================================
+
+/cache/
+/downloads/
+/wallpapers/
+/runtime/
+/logs/
+/TEMP/
+
+*.log
+*.log.*
+
+
+# =============================================================================
+# CONFIGURAÇÕES LOCAIS E INFORMAÇÕES SENSÍVEIS
+# =============================================================================
+
+.env
+.env.*
+!.env.example
+
+/config.local.toml
+/settings.local.toml
+
+
+# =============================================================================
+# EDITORES E AMBIENTES DE DESENVOLVIMENTO
+# =============================================================================
+
+.idea/
+.vs/
+*.code-workspace
+*.swp
+*.swo
+*~
+
+
+# =============================================================================
+# MICROSOFT WINDOWS
+# =============================================================================
+
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+
+# =============================================================================
+# APPLE MACOS
+# =============================================================================
+
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+
+# =============================================================================
+# LINUX
+# =============================================================================
+
+.directory
+.Trash-*
+
+
+# =============================================================================
+# RECURSOS QUE DEVEM PERMANECER VERSIONÁVEIS
+# =============================================================================
+
+!/assets/
+!/docs/
+!/tests/
+!README.md
+!AGENTS.md
+!CHANGELOG.md
+!pyproject.toml
+!requirements.txt
+!requirements-dev.txt
+!config.example.toml

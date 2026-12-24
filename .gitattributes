@@ -1,0 +1,121 @@
+
+# =============================================================================
+# GEOSTATIONARY WALLPAPER
+# Git attributes
+#
+# Finalidade:
+#   Padronizar o tratamento de arquivos textuais e binários,
+#   garantindo consistência entre Windows, Linux e macOS.
+#
+# Política:
+#   Arquivos textuais utilizam LF como padrão.
+#   Scripts CMD e BAT utilizam CRLF por compatibilidade.
+#   Arquivos binários não sofrem conversão de finais de linha.
+# =============================================================================
+
+# =============================================================================
+# POLÍTICA GLOBAL
+# =============================================================================
+
+* text=auto eol=lf
+
+# =============================================================================
+# CÓDIGO-FONTE PYTHON
+# =============================================================================
+
+*.py        text eol=lf
+*.pyi       text eol=lf
+*.pyw       text eol=lf
+
+# =============================================================================
+# DOCUMENTAÇÃO
+# =============================================================================
+
+*.md        text eol=lf
+*.rst       text eol=lf
+*.txt       text eol=lf
+
+# =============================================================================
+# CONFIGURAÇÕES E DADOS TEXTUAIS
+# =============================================================================
+
+*.toml      text eol=lf
+*.yaml      text eol=lf
+*.yml       text eol=lf
+*.json      text eol=lf
+*.ini       text eol=lf
+*.cfg       text eol=lf
+*.csv       text eol=lf
+*.xml       text eol=lf
+
+# =============================================================================
+# INTERFACE E RECURSOS VISUAIS TEXTUAIS
+# =============================================================================
+
+*.css       text eol=lf
+*.tcss      text eol=lf
+*.html      text eol=lf
+*.svg       text eol=lf
+
+# =============================================================================
+# SCRIPTS MULTIPLATAFORMA
+# =============================================================================
+
+*.sh        text eol=lf
+*.bash      text eol=lf
+*.zsh       text eol=lf
+*.ps1       text eol=lf
+*.psm1      text eol=lf
+*.psd1      text eol=lf
+
+# =============================================================================
+# SCRIPTS WINDOWS — CMD
+# =============================================================================
+
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+
+# =============================================================================
+# ARQUIVOS DE INFRAESTRUTURA
+# =============================================================================
+
+.gitignore      text eol=lf
+.gitattributes  text eol=lf
+.editorconfig   text eol=lf
+.python-version text eol=lf
+Dockerfile      text eol=lf
+
+# =============================================================================
+# IMAGENS BINÁRIAS
+# =============================================================================
+
+*.jpg       binary
+*.jpeg      binary
+*.png       binary
+*.gif       binary
+*.webp      binary
+*.bmp       binary
+*.ico       binary
+*.tif       binary
+*.tiff      binary
+*.avif      binary
+
+# =============================================================================
+# DOCUMENTOS E ARQUIVOS COMPACTADOS
+# =============================================================================
+
+*.pdf       binary
+*.zip       binary
+*.gz        binary
+*.7z        binary
+*.whl       binary
+
+# =============================================================================
+# EXECUTÁVEIS E BIBLIOTECAS COMPILADAS
+# =============================================================================
+
+*.exe       binary
+*.dll       binary
+*.so        binary
+*.dylib     binary
+*.pyd       binary
